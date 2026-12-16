@@ -1,9 +1,6 @@
-# agent-trace-forker
+# Forking an agent trace
 
-A small demo of "git for a running agent": instead of versioning just
-files, every step of a run is snapshotted as a full workspace commit
-(files *and* a bit of non-file runtime state together), so you can fork or
-revert to an exact prior point — not just undo the last file edit.
+Save the workspace and selected runtime state at each agent step. Fork a recorded run to try a different decision, then compare the resulting traces.
 
 ## Why
 
@@ -48,42 +45,18 @@ demo does not attempt to reproduce).
 
 ## How it works
 
-```mermaid
-flowchart TD
-    subgraph Run["scripted agent run (agent_sim.py)"]
-        S0[init: app.py v0] --> S1[edit_tool: app.py v1]
-        S1 --> S2["bash: pip install requests<br/>(RewindStore blind to this)"]
-        S2 --> S3["bash: write tmp_cache/output.txt<br/>(RewindStore blind to this)"]
-        S3 --> S4["edit_tool: app.py v2 — buggy"]
-    end
-
-    S0 -. commit .-> C0[(commit 0)]
-    S1 -. commit .-> C1[(commit 1)]
-    S2 -. commit .-> C2[(commit 2)]
-    S3 -. commit .-> C3[(commit 3)]
-    S4 -. commit .-> C4[(commit 4)]
-
-    C4 --> CHK{Supervisor.check_fn<br/>runs greet}
-    CHK -- fails --> REV[Supervisor reverts<br/>workspace to commit 3]
-    CHK -. would pass .-> CONT[continue run]
-
-    C3 -. "fork()" .-> RW[Naive full rewind:<br/>undo every edit_tool record]
-    RW --> RWRES["Residue:<br/>requests still 'installed'<br/>tmp_cache/output.txt still present"]
-
-    C0 -. "fork()" .-> SH[Shepherd revert to commit 0]
-    SH --> SHRES["Clean: no package,<br/>no tmp file, app.py at v0"]
-```
+![Forking an agent trace · Architecture and data flow](docs/architecture.svg)
 
 ## Code map
 
 | Path | Responsibility |
 |---|---|
-| `agent_trace/workspace.py` | The simulated sandbox: plain file read/write helpers, plus `ProcessState` (installed packages, env vars, a KV-cache-reuse counter) persisted as a `process_state.json` sidecar inside the workspace. Writes use write-new-then-rename rather than truncate-in-place — required so hardlinked snapshots never get corrupted by a later in-place edit. |
-| `agent_trace/trace_store.py` | `ShepherdStore` and `Commit`. Snapshots the whole workspace directory per commit (hardlinking unchanged files for cheap storage), and implements `fork()` (materialize a new workspace from any commit) and `revert()` (restore the current workspace to a commit in place, dropping later commits). |
-| `agent_trace/naive_undo.py` | `RewindStore`, the deliberately limited comparison point: records only `edit_tool()` file changes and can undo them one at a time — nothing else. |
-| `agent_trace/supervisor.py` | `Supervisor`: runs a check function after each commit and auto-reverts to the parent commit the moment a check fails. |
-| `agent_trace/agent_sim.py` | The scripted 5-step demo run (`run_demo`) wiring the above together, plus the buggy/good `app.py` variants and the check function used to detect the introduced bug. |
-| `agent_trace/cli.py` | `python -m agent_trace.cli` — runs the demo in a temp directory and prints the supervisor auto-revert plus the naive-vs-shepherd rollback comparison table. |
+| [`agent_trace/workspace.py`](agent_trace/workspace.py) | The simulated sandbox: plain file read/write helpers, plus `ProcessState` (installed packages, env vars, a KV-cache-reuse counter) persisted as a `process_state.json` sidecar inside the workspace. Writes use write-new-then-rename rather than truncate-in-place — required so hardlinked snapshots never get corrupted by a later in-place edit. |
+| [`agent_trace/trace_store.py`](agent_trace/trace_store.py) | `ShepherdStore` and `Commit`. Snapshots the whole workspace directory per commit (hardlinking unchanged files for cheap storage), and implements `fork()` (materialize a new workspace from any commit) and `revert()` (restore the current workspace to a commit in place, dropping later commits). |
+| [`agent_trace/naive_undo.py`](agent_trace/naive_undo.py) | `RewindStore`, the deliberately limited comparison point: records only `edit_tool()` file changes and can undo them one at a time — nothing else. |
+| [`agent_trace/supervisor.py`](agent_trace/supervisor.py) | `Supervisor`: runs a check function after each commit and auto-reverts to the parent commit the moment a check fails. |
+| [`agent_trace/agent_sim.py`](agent_trace/agent_sim.py) | The scripted 5-step demo run (`run_demo`) wiring the above together, plus the buggy/good `app.py` variants and the check function used to detect the introduced bug. |
+| [`agent_trace/cli.py`](agent_trace/cli.py) | `python -m agent_trace.cli` — runs the demo in a temp directory and prints the supervisor auto-revert plus the naive-vs-shepherd rollback comparison table. |
 | `tests/` | Unit tests for commit/fork/revert round-tripping, the supervisor's auto-revert, and the naive-rewind-vs-shepherd residue comparison. |
 
 ## Run it
